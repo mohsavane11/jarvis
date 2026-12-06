@@ -128,6 +128,35 @@ export const KOKORO_VOICE = choice(
   'bm_george',
 )
 
+/**
+ * The language JARVIS listens and speaks in. Normally set once on the bridge
+ * (JARVIS_LANG, or `npm run start:fr`) and read from /health at boot, so the
+ * face and the brain cannot disagree. This override exists for direct mode,
+ * which has no bridge to ask, and for trying the French voice stack against an
+ * English bridge. Unset means "whatever the bridge says".
+ */
+export const LANG_OVERRIDE: 'en' | 'fr' | undefined = str(import.meta.env.VITE_JARVIS_LANG)
+  ? choice('VITE_JARVIS_LANG', import.meta.env.VITE_JARVIS_LANG, ['en', 'fr'] as const, 'en')
+  : undefined
+
+/**
+ * The speech-to-text model the public-speaking coach runs in the browser.
+ *
+ * The coach needs what neither free recogniser gives: the time of every word,
+ * to measure pace and pauses. Whisper with word timestamps does, on-device, with
+ * no key and nothing leaving the machine. The cost is a one-off download, cached
+ * by the browser afterwards.
+ *
+ *   'whisper-small' — about 250 MB. Noticeably better French; the default.
+ *   'whisper-base'  — about 80 MB. Faster on a modest laptop, more mistakes.
+ */
+export const COACH_MODEL: 'whisper-small' | 'whisper-base' = choice(
+  'VITE_COACH_MODEL',
+  import.meta.env.VITE_COACH_MODEL,
+  ['whisper-small', 'whisper-base'] as const,
+  'whisper-small',
+)
+
 export const env = {
   anthropicKey: str(import.meta.env.VITE_ANTHROPIC_API_KEY) ?? '',
   elevenKey: str(import.meta.env.VITE_ELEVENLABS_API_KEY) ?? '',

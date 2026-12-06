@@ -8,6 +8,10 @@
  *
  * Pass --writes to allow JARVIS to take real actions (drive the phone, the
  * browser, send things): `npm start -- --writes`.
+ *
+ * Pass --fr (or run `npm run start:fr`) to have JARVIS listen and answer in
+ * French. It sets JARVIS_LANG=fr for the bridge, which is the cross-platform
+ * way: an inline `JARVIS_LANG=fr npm start` does not work in a Windows shell.
  */
 
 import { spawn } from 'node:child_process'
@@ -45,6 +49,7 @@ function vendorWasm() {
 }
 
 const writes = process.argv.includes('--writes')
+const french = process.argv.includes('--fr')
 
 // A dim label per process, so the interleaved logs stay readable.
 const paint = (tag, colour) => (line) =>
@@ -106,6 +111,7 @@ process.on('SIGTERM', () => shutdown(0))
  */
 const port = process.env.PORT
 const bridgeEnv = writes ? { JARVIS_ALLOW_WRITES: '1' } : {}
+if (french) bridgeEnv.JARVIS_LANG = 'fr'
 if (port) {
   bridgeEnv.JARVIS_ALLOWED_ORIGINS = `http://localhost:${port},http://127.0.0.1:${port}`
   console.log(`  serving the face on port ${port}; the bridge will accept it.\n`)

@@ -24,6 +24,9 @@ const spinFor: Record<Phase, number> = {
   thinking: 2.8,
   tooling: 3.6,
   speaking: 1.4,
+  // Slow and steady while someone rehearses: the reactor should not compete
+  // with the speaker for attention.
+  coaching: 0.5,
 }
 
 /**
