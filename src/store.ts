@@ -9,6 +9,7 @@ export type Phase =
   | 'thinking'  // model is generating
   | 'tooling'   // an MCP tool is running
   | 'speaking'  // reading the answer back
+  | 'coaching'  // recording a public-speaking practice session
 
 /**
  * A card on the heads-up display.
@@ -425,6 +426,7 @@ export const phaseColor: Record<Phase, string> = {
   thinking: '#f0a93c',
   tooling: '#a97bff',
   speaking: '#3ef2a8',
+  coaching: '#ff6b8a',
 }
 
 /**

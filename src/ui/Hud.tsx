@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { isFrench } from '../lib/lang'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useStore, accentFor, type Phase } from '../store'
 import { Suggestions } from './Suggestions'
@@ -16,6 +17,20 @@ const statusText: Record<Phase, string> = {
   thinking: 'PROCESSING',
   tooling: 'ACCESSING SYSTEMS',
   speaking: 'RESPONDING',
+  coaching: 'PRACTICE SESSION — SAY “DONE” OR PRESS C',
+}
+
+/** The same readouts for the French voice stack (JARVIS_LANG=fr). */
+const statusTextFr: Record<Phase, string> = {
+  offline: 'HORS LIGNE',
+  boot: 'INITIALISATION',
+  dormant: 'EN VEILLE — DIS « JARVIS »',
+  waking: 'EN LIGNE',
+  listening: 'À L’ÉCOUTE',
+  thinking: 'ANALYSE',
+  tooling: 'ACCÈS AUX SYSTÈMES',
+  speaking: 'RÉPONSE',
+  coaching: 'SÉANCE D’ENTRAÎNEMENT — DIS « TERMINÉ » OU APPUIE SUR C',
 }
 
 function Corner({ at }: { at: 'tl' | 'tr' | 'bl' | 'br' }) {
@@ -202,7 +217,7 @@ export function Hud() {
                 the right thing to show during boot — as a general fallback a
                 note that never got cleared (a stuck 'voice 97%') sits over
                 LISTENING and PROCESSING for the rest of the session. */}
-            {phase === 'boot' && bootNote ? bootNote : statusText[phase]}
+            {phase === 'boot' && bootNote ? bootNote : (isFrench() ? statusTextFr : statusText)[phase]}
           </span>
         </div>
       </header>

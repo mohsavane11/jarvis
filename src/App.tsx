@@ -6,14 +6,13 @@ import { Ignition } from './ui/Ignition'
 import { Diagnostics } from './ui/Diagnostics'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
-import { createSpeaker, cycleVoice, currentVoiceName } from './lib/tts'
+import { createSpeaker, cycleVoice, currentVoiceName, kokoroActive } from './lib/tts'
 import * as sfx from './lib/sfx'
 import * as music from './lib/music'
 import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as kokoro from './lib/kokoro'
-import { TTS_ENGINE } from './config'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -31,6 +30,11 @@ import {
 } from './lib/brain'
 import { startAnalyser, micLevel } from './lib/audio'
 import { probeCapabilities } from './lib/capabilities'
+import { isFrench, lines, nameAlternates, words as langWords } from './lib/lang'
+import { record, WHISPER_RATE, type Recording } from './lib/coach/recorder'
+import { preload as preloadWhisper, transcribe } from './lib/coach/transcribe'
+import { analyse, findHesitations } from './lib/coach/metrics'
+import { clock, coachPrompt, metricsPanel, remember, transcriptPanel } from './lib/coach/report'
 import { env } from './config'
 
 /**
@@ -63,11 +67,29 @@ const newId = () =>
 
 /** The same mishearings voice.ts accepts for the wake word — otherwise a turn
  *  that woke him as "travis" gets that word sent on to the model as a question. */
-const NAME = '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv)'
-/** A bare vocative — "Jarvis", "hey jarvis" — with nothing asked. */
-const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
+const NAME = () => `(?:${nameAlternates()})`
+/** A bare vocative — "Jarvis", "hey jarvis", "dis Jarvis" — with nothing asked. */
+const BARE_NAME = () =>
+  new RegExp(`^${langWords().wakePrefix}?[\\s,]*${NAME()}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Jarvis, what's the weather". */
-const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+const LEADING_NAME = () =>
+  new RegExp(`^${langWords().wakePrefix}?[\\s,]*${NAME()}\\b[\\s,.:!?-]*`, 'i')
+
+/**
+ * Asking for a practice session. Matched only on a short utterance, so a
+ * sentence that merely mentions training ("my training budget for next year")
+ * still goes to the model as a question.
+ */
+const COACH_START =
+  /(?<![\p{L}])(entra[iî]nement|entra[iî]ner|coach|coaching|practice session|let me practi[cs]e)(?![\p{L}])/iu
+/** Ending one. Same rule: a short utterance, so "and then the project was
+ *  done" in the middle of a talk does not cut the recording. */
+const COACH_STOP =
+  /(?<![\p{L}])(termin[ée]e?|fini|j'ai fini|c'est fini|stop|arr[êe]te|done|finished|that's it)(?![\p{L}])/iu
+const wordCount = (t: string) => t.trim().split(/\s+/).filter(Boolean).length
+
+/** Below this there is nothing to measure: a pace over five seconds is noise. */
+const COACH_MIN_SECONDS = 8
 
 export default function App() {
   const store = useStore
@@ -85,6 +107,8 @@ export default function App() {
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** The practice session being recorded, if any. */
+  const coach = useRef<{ rec: Recording | null; tick: ReturnType<typeof setInterval> | null } | null>(null)
 
   // -- helpers --------------------------------------------------------------
 
@@ -101,6 +125,8 @@ export default function App() {
   const goDormant = () => {
     clearIdle()
     silence()
+    // Standing down mid-session throws the recording away: Escape means stop.
+    endCoachTimers()?.rec?.cancel()
     turn.current++
     const s = store.getState()
     s.setCaption('')
@@ -123,7 +149,12 @@ export default function App() {
 
   // -- one turn -------------------------------------------------------------
 
-  const respond = async (said: string): Promise<void> => {
+  const respond = async (said: string, shown = said): Promise<void> => {
+    // "Jarvis, entraînement" starts a practice session instead of a turn.
+    if (shown === said && wordCount(said) <= 6 && COACH_START.test(said)) {
+      void startCoach()
+      return
+    }
     const mine = ++turn.current
     const stale = () => mine !== turn.current
 
@@ -134,7 +165,7 @@ export default function App() {
     s.clearPanels()
     s.clearBlades()
     s.setCaption('')
-    s.pushTurn({ id: newId(), role: 'user', text: said })
+    s.pushTurn({ id: newId(), role: 'user', text: shown })
     s.setPhase('thinking')
 
     const spk = createSpeaker()
@@ -218,6 +249,161 @@ export default function App() {
     }
   }
 
+  // -- public-speaking practice ---------------------------------------------
+
+  /** Stop the session's timers and forget it; returns what was running. */
+  const endCoachTimers = () => {
+    const c = coach.current
+    if (c?.tick) clearInterval(c.tick)
+    coach.current = null
+    return c
+  }
+
+  const say = (text: string) => {
+    silence()
+    const spk = createSpeaker()
+    speaker.current = spk
+    spk.say(text)
+    return spk.end()
+  }
+
+  /**
+   * Start recording a practice speech.
+   *
+   * He says one short line and only then starts recording, so his own voice is
+   * not the first thing in the transcript. The Whisper download starts at the
+   * same moment and runs while the user talks.
+   */
+  const startCoach = async () => {
+    if (coach.current) return
+    const phase = store.getState().phase
+    if (phase === 'offline' || phase === 'boot') return
+    clearIdle()
+    if (phase === 'thinking' || phase === 'tooling' || phase === 'speaking') {
+      turn.current++
+      interrupt()
+    }
+    coach.current = { rec: null, tick: null }
+    const s = store.getState()
+    s.setError(null)
+    s.setActiveTool(null)
+    s.setPhase('coaching')
+    music.working(false)
+    music.duck(true)
+    sfx.duck(true)
+
+    let downloaded = -1
+    void preloadWhisper((p) => {
+      downloaded = p
+    }).catch((err: Error) => {
+      console.warn('[jarvis] coach model failed to load:', err)
+    })
+
+    await say(
+      isFrench()
+        ? 'C’est parti. Je t’écoute, prends ton temps. Dis « terminé » quand tu as fini.'
+        : 'Go ahead, I’m listening. Say “done” when you have finished.',
+    )
+    // Escape, or a second press of C, may have ended it during that line.
+    if (!coach.current) return
+
+    try {
+      const rec = await record(() => void stopCoach())
+      if (!coach.current) {
+        rec.cancel()
+        return
+      }
+      coach.current.rec = rec
+      sfx.play('listen')
+      coach.current.tick = setInterval(() => {
+        const t = clock(rec.elapsed())
+        const dl =
+          downloaded >= 0 && downloaded < 1
+            ? isFrench()
+              ? ` · modèle ${Math.round(downloaded * 100)} %`
+              : ` · model ${Math.round(downloaded * 100)}%`
+            : ''
+        store.getState().setCaption(`● ${t}${dl}`)
+      }, 500)
+    } catch (err) {
+      endCoachTimers()
+      store.getState().setError(
+        isFrench()
+          ? `Impossible d’enregistrer : ${(err as Error)?.message ?? err}`
+          : `Could not record: ${(err as Error)?.message ?? err}`,
+      )
+      listen(AWAIT_SPEECH_MS)
+    }
+  }
+
+  /** Stop recording, measure, show the numbers, and hand them to the coach. */
+  const stopCoach = async () => {
+    const c = endCoachTimers()
+    if (!c) return
+    const s = store.getState()
+    music.duck(false)
+    sfx.duck(false)
+    if (!c.rec) {
+      listen(AWAIT_SPEECH_MS)
+      return
+    }
+    sfx.play('done')
+    s.setPhase('thinking')
+    s.setCaption(isFrench() ? 'Transcription de ta séance…' : 'Transcribing your session…')
+    const mine = ++turn.current
+    try {
+      const { pcm, seconds } = await c.rec.stop()
+      if (seconds < COACH_MIN_SECONDS) {
+        await say(
+          isFrench()
+            ? 'C’était un peu court pour te donner un retour. Recommence quand tu veux.'
+            : 'That was too short to give you feedback. Try again when you are ready.',
+        )
+        if (mine === turn.current) listen(FOLLOW_UP_MS)
+        return
+      }
+      // The worker takes ownership of the buffer it is sent, so it gets a copy:
+      // the original is still needed here to find the hesitations.
+      const { text, words } = await transcribe(
+        pcm.slice(),
+        isFrench() ? 'french' : 'english',
+        (p) => store.getState().setCaption(`${isFrench() ? 'Modèle' : 'Model'} ${Math.round(p * 100)} %`),
+      )
+      if (mine !== turn.current) return
+      const m = analyse(words, seconds, findHesitations(pcm, WHISPER_RATE, words))
+      const prev = remember(m)
+      s.pushPanel(metricsPanel(m, prev))
+      s.pushPanel(transcriptPanel(words, m))
+      await respond(
+        coachPrompt(text, m, prev),
+        isFrench()
+          ? `Séance d’entraînement · ${clock(seconds)}`
+          : `Practice session · ${clock(seconds)}`,
+      )
+    } catch (err) {
+      if (mine !== turn.current) return
+      console.error('[jarvis] coach session failed:', err)
+      sfx.play('error')
+      store.getState().setError(
+        isFrench()
+          ? `La séance n’a pas pu être analysée : ${(err as Error)?.message ?? err}`
+          : `The session could not be analysed: ${(err as Error)?.message ?? err}`,
+      )
+      listen(FOLLOW_UP_MS)
+    }
+  }
+
+  const toggleCoach = () => {
+    if (coach.current) void stopCoach()
+    else void startCoach()
+  }
+
+  /** While a session records, the voice loop only listens for its end. */
+  const coachHeard = (text: string) => {
+    const said = text.replace(LEADING_NAME(), '').trim()
+    if (wordCount(said) <= 3 && COACH_STOP.test(said)) void stopCoach()
+  }
+
   // -- voice events ---------------------------------------------------------
 
   /** What the voice loop should do with what it hears, derived from phase. */
@@ -230,6 +416,9 @@ export default function App() {
         return 'wake'
       case 'waking':
       case 'listening':
+      // Transcribed like a command so "terminé" can end the session; everything
+      // else heard is dropped in coachHeard.
+      case 'coaching':
         return 'command'
       default:
         return 'guard' // thinking, tooling, speaking
@@ -239,6 +428,10 @@ export default function App() {
   const onWake = (trailing: string) => {
     const phase = store.getState().phase
     if (phase === 'offline' || phase === 'boot') return
+    if (phase === 'coaching') {
+      coachHeard(trailing)
+      return
+    }
 
     store.getState().setError(null)
     sfx.play('wake')
@@ -268,6 +461,8 @@ export default function App() {
    * immediately, whatever he was doing.
    */
   const onSpeechStart = () => {
+    // The user talking is the whole point of a session, not an interruption.
+    if (store.getState().phase === 'coaching') return
     clearIdle()
     const phase = store.getState().phase
     if (phase === 'offline' || phase === 'boot' || phase === 'dormant') return
@@ -292,14 +487,18 @@ export default function App() {
   const onUtterance = (text: string) => {
     const phase = store.getState().phase
     if (phase === 'offline' || phase === 'boot' || phase === 'dormant') return
+    if (phase === 'coaching') {
+      coachHeard(text)
+      return
+    }
 
     // People keep using his name as a vocative once they're already talking to
     // him. Strip it rather than sending "jarvis" to the model as a question.
-    if (BARE_NAME.test(text)) {
+    if (BARE_NAME().test(text)) {
       listen(AWAIT_SPEECH_MS)
       return
     }
-    const said = text.replace(LEADING_NAME, '').trim()
+    const said = text.replace(LEADING_NAME(), '').trim()
     if (!said) {
       listen(AWAIT_SPEECH_MS)
       return
@@ -309,6 +508,8 @@ export default function App() {
   }
 
   const onPartial = (text: string) => {
+    // The caption is the session clock while recording.
+    if (store.getState().phase === 'coaching') return
     store.getState().setCaption(text)
   }
 
@@ -473,7 +674,13 @@ export default function App() {
     // "Hey Jarvis" isn't waiting on an 86MB download. Deliberately not awaited
     // — if it's slow, JARVIS comes up on the system voice and swaps over the
     // moment the model is ready.
-    if (TTS_ENGINE === 'kokoro') {
+    // Which speech engines and which language the bridge has, asked now rather
+    // than after the boot sequence: whether the neural voice is worth
+    // downloading depends on the language (it speaks English only). Bounded by
+    // a three-second timeout, well inside the boot animation below.
+    await probeCapabilities()
+
+    if (kokoroActive()) {
       void kokoro.load()
       voicePoll.current = setInterval(() => {
         const p = kokoro.loadProgress()
@@ -508,12 +715,10 @@ export default function App() {
       )
     }
 
-    // Ask the bridge which speech engines exist before the loop starts, so the
-    // first turn already uses ElevenLabs when a key is present and the browser
-    // fallback when it is not — no flag, no reload. The HUD label is set only
-    // after this resolves, or it always reports the browser fallback voice
-    // even when ElevenLabs is the one actually about to speak.
-    await probeCapabilities()
+    // The capabilities were probed during boot (above), so the first turn
+    // already uses ElevenLabs when a key is present and the browser fallback
+    // when it is not. The HUD label is set only now, after that probe, or it
+    // would always report the browser fallback voice.
     store.getState().setVoice(currentVoiceName())
 
     // One voice loop, started once, running until the page closes.
@@ -598,8 +803,17 @@ export default function App() {
         silence()
         const demo = createSpeaker()
         speaker.current = demo
-        demo.say(`Voice set to ${name.replace(/\(.*?\)/g, '').trim()}. At your service, sir.`)
+        demo.say(lines.voiceSet(name.replace(/\(.*?\)/g, '').trim()))
         void demo.end()
+        return
+      }
+
+      // C starts or ends a public-speaking practice session: the reliable way
+      // in when a wake word is not, and the only way to end one silently.
+      if (e.key === 'c' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        const phase = store.getState().phase
+        if (phase !== 'offline' && phase !== 'boot') toggleCoach()
         return
       }
 
@@ -640,7 +854,7 @@ export default function App() {
         silence()
         const t = createSpeaker()
         speaker.current = t
-        t.say('Audio test. If you can hear this, speech output is working, sir.')
+        t.say(lines.audioTest())
         void t.end().then(() => {
           const d = (window as unknown as Record<string, Record<string, unknown>>).__tts
           console.info('[jarvis] audio test →', d)

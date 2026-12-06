@@ -8,6 +8,7 @@ import {
 } from '../config'
 import * as kokoro from './kokoro'
 import { caps } from './capabilities'
+import { isFrench, lang, locale } from './lang'
 
 /**
  * Speech output.
@@ -158,11 +159,22 @@ const ABBREVIATION =
  */
 const MAX_UNSPOKEN = 220
 
+/**
+ * Kokoro only when it can actually speak the language. Its four configured
+ * voices are British, and kokoro-js phonemises English only: handed French it
+ * reads the words with English rules, which is worse than any system voice.
+ */
+export function kokoroActive(): boolean {
+  return TTS_ENGINE === 'kokoro' && !isFrench() && !kokoro.isUnavailable()
+}
+
 // ---------------------------------------------------------------------------
 // Voice selection
 // ---------------------------------------------------------------------------
 
 const VOICE_PREF_KEY = 'jarvis.voice'
+/** Per language, so an English voice chosen with V is never handed French text. */
+const prefKey = () => (lang() === 'en' ? VOICE_PREF_KEY : `${VOICE_PREF_KEY}.${lang()}`)
 
 /**
  * Rank installed voices by how close they are to the character: a British
@@ -174,6 +186,7 @@ const VOICE_PREF_KEY = 'jarvis.voice'
  * Voice → Manage Voices) and once installed it appears here automatically.
  */
 function score(v: SpeechSynthesisVoice): number {
+  if (isFrench()) return scoreFrench(v)
   const n = v.name.toLowerCase()
   let s = 0
 
@@ -204,6 +217,34 @@ function score(v: SpeechSynthesisVoice): number {
   return s
 }
 
+/**
+ * The French ranking. No character to match here: the goal is the most natural
+ * French voice the machine has, because a coach whose voice grates is one you
+ * stop listening to.
+ *
+ * The neural "Online (Natural)" voices that Edge exposes on every platform are
+ * far ahead of anything else free (Denise, Henri, Vivienne, Remy…), so they come
+ * first. Then Google's French voice in Chrome, then the macOS voices (Thomas,
+ * Amélie, Audrey), better still in their Enhanced/Premium downloads. Anything
+ * French scores something, so a machine with a single compact French voice
+ * still speaks French rather than English.
+ */
+function scoreFrench(v: SpeechSynthesisVoice): number {
+  const n = v.name.toLowerCase()
+  let s = 0
+  if (/online|natural|neural/.test(n)) s += 120
+  else if (n.includes('google')) s += 90
+  else if (/\b(thomas|amélie|amelie|audrey|aurélie|aurelie|marie|daniel|jacques)\b/.test(n)) s += 70
+  if (n.includes('premium')) s += 30
+  else if (n.includes('enhanced') || n.includes('améliorée')) s += 20
+  if (/fr[-_]fr/i.test(v.lang)) s += 25
+  else if (/^fr/i.test(v.lang)) s += 10
+  if (/grandma|grandpa|bubbles|jester|bells|boing|whisper|zarvox|superstar|trinoids|wobble|bahh|organ|cellos/.test(n)) {
+    s -= 200
+  }
+  return s + 40 // any French voice is usable; English never is.
+}
+
 /** Only voices that scored on a name match, not merely on being English —
  *  otherwise the picker cycles through a dozen US novelty voices. */
 const USABLE = 40
@@ -212,7 +253,7 @@ const USABLE = 40
 export function candidateVoices(): SpeechSynthesisVoice[] {
   return speechSynthesis
     .getVoices()
-    .filter((v) => /^en/i.test(v.lang))
+    .filter((v) => (isFrench() ? /^fr/i : /^en/i).test(v.lang))
     .map((v) => ({ v, s: score(v) }))
     .filter((x) => x.s >= USABLE)
     .sort((a, b) => b.s - a.s)
@@ -229,14 +270,15 @@ function pickVoice(): SpeechSynthesisVoice | null {
   // Honour an explicit choice made with the voice picker. A saved name that no
   // longer resolves is dropped rather than left to resurrect itself silently
   // if that voice is ever reinstalled.
-  const saved = localStorage.getItem(VOICE_PREF_KEY)
+  const saved = localStorage.getItem(prefKey())
   if (saved) {
     const hit = all.find((v) => v.name === saved)
     if (hit) return (cachedVoice = hit)
-    localStorage.removeItem(VOICE_PREF_KEY)
+    localStorage.removeItem(prefKey())
   }
 
-  cachedVoice = candidateVoices()[0] ?? all.find((v) => /^en/i.test(v.lang)) ?? null
+  const family = isFrench() ? /^fr/i : /^en/i
+  cachedVoice = candidateVoices()[0] ?? all.find((v) => family.test(v.lang)) ?? null
   return cachedVoice
 }
 
@@ -245,7 +287,7 @@ function pickVoice(): SpeechSynthesisVoice | null {
  *  quietly replaced. */
 export function currentVoiceName(): string {
   if (USE_ELEVENLABS || caps().tts) return 'ElevenLabs'
-  if (TTS_ENGINE === 'kokoro' && !kokoro.isUnavailable()) {
+  if (kokoroActive()) {
     return KOKORO_VOICE.replace(/^bm_/, '')
   }
   return pickVoice()?.name ?? 'default'
@@ -259,7 +301,7 @@ export function cycleVoice(): string {
   const now = pickVoice()
   const i = list.findIndex((v) => v.name === now?.name)
   const next = list[(i + 1) % list.length]
-  localStorage.setItem(VOICE_PREF_KEY, next.name)
+  localStorage.setItem(prefKey(), next.name)
   cachedVoice = next
   return next.name
 }
@@ -387,7 +429,7 @@ export function createSpeaker(): Speaker {
       diag.engine = 'elevenlabs'
       return fetchCloudAudio(text).catch(() => null)
     }
-    if (TTS_ENGINE === 'kokoro' && !kokoro.isUnavailable()) {
+    if (kokoroActive()) {
       diag.engine = 'kokoro'
       return kokoro.speak(text).catch(() => null)
     }
@@ -477,7 +519,7 @@ export function createSpeaker(): Speaker {
       const u = new SpeechSynthesisUtterance(text)
       const voice = pickVoice()
       if (voice) u.voice = voice
-      u.lang = voice?.lang ?? 'en-GB'
+      u.lang = voice?.lang ?? locale()
       // Deliberate, and deliberately invariant — the character's pace does not
       // change with stakes, and that steadiness is most of the effect. This
       // lands around 130 wpm, below the median for film dialogue.

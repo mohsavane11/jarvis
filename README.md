@@ -206,6 +206,43 @@ chose.
 | **Escape** | Stand down |
 | **D** | Live diagnostics panel |
 | **T** | One-line audio self-test |
+| **C**, or **"entraînement"** / **"practice session"** | Start or end a public-speaking practice session |
+
+---
+
+## En français, et le coach de prise de parole
+
+`npm run start:fr` (or `JARVIS_LANG=fr` for the bridge) switches the whole
+voice stack to French: the browser recogniser listens in `fr-FR`, the voice
+picker ranks French voices (Edge's free "Online (Natural)" voices are the best
+by far; on macOS, download an Enhanced French voice), the endpointing and echo
+word lists are French, "dis Jarvis" wakes him, and the persona answers in
+French. Kokoro is skipped in French, because it only pronounces English. No key
+is needed for any of it.
+
+**Practice sessions.** Say "Jarvis, entraînement" or press **C**. He answers in
+one line, then records everything you say, pauses included, until you say
+"terminé" or press **C** again (Escape throws the session away; ten minutes is
+the limit). Then:
+
+1. The recording is transcribed **in the browser** by Whisper with word
+   timestamps (`src/lib/coach/whisper.worker.ts`). Nothing leaves the machine.
+   The model downloads on the first session (about 250 MB for `whisper-small`,
+   80 MB for `whisper-base`, see `VITE_COACH_MODEL`) and is cached after that.
+2. `src/lib/coach/metrics.ts` measures pace (words a minute, overall and per 30
+   seconds), pauses, the longest stretch without one, French filler words
+   ("euh", "du coup", "en fait", a clause-final "quoi"…), immediate repetitions,
+   and **probable hesitations**: voiced sound between two words that Whisper
+   did not write down. Whisper tends to leave "euh" out of its transcripts, so
+   this acoustic check is what catches them.
+3. Two panels show the numbers (with the previous session's for comparison)
+   and the transcript with every filler highlighted.
+4. The transcript and numbers go to JARVIS, who answers as a coach: one
+   strength, two concrete improvements, an exercise for next time.
+
+Session history is kept in the browser's localStorage (`jarvis.coach.history`,
+last 50), never on disk, so practice needs no write access. The numbers are
+automatic and approximate; treat them as markers, not grades.
 
 ---
 
@@ -247,6 +284,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `JARVIS_DEBUG` | off | `1` logs every agent message to the bridge terminal, answer text and tool calls included |
 | `JARVIS_VOICE_ID` | none | ElevenLabs voice id |
 | `ELEVENLABS_API_KEY` | none | Optional; enables the ElevenLabs voice + Scribe |
+| `JARVIS_LANG` | `en` | `fr` makes JARVIS listen and answer in French; reported to the face through `/health`. `npm run start:fr` sets it |
 
 ### Frontend (`.env.local`)
 
@@ -257,6 +295,8 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `VITE_TTS_ENGINE` | `system` or `kokoro` |
 | `VITE_KOKORO_VOICE` | Voice for the Kokoro engine |
 | `VITE_USE_ELEVENLABS` | Force the ElevenLabs voice on |
+| `VITE_JARVIS_LANG` | `en` or `fr`: overrides the language the bridge reports (direct mode has no bridge to ask) |
+| `VITE_COACH_MODEL` | `whisper-small` (default, better French) or `whisper-base` (smaller, faster) for practice sessions |
 | `VITE_ANTHROPIC_API_KEY` | Direct mode only |
 
 ### Adding an ElevenLabs key
@@ -338,8 +378,9 @@ not forward it.
 ## Tests
 
 `npm test` runs the bridge's tests with Node's built-in runner. They cover the
-network binding, the tool policy, the MCP server allowlist and the WSL browser
-relay, which runs only under WSL. The network and allowlist tests start the
+network binding, the tool policy, the MCP server allowlist, the WSL browser
+relay (which runs only under WSL), `JARVIS_LANG`, and the practice-session
+measurements in `src/lib/coach/metrics.ts` (loaded through `tsx`). The network and allowlist tests start the
 bridge on a random loopback port, and none of the tests opens an agent session.
 
 ---

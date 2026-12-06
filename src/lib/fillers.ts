@@ -1,3 +1,5 @@
+import { isFrench } from './lang'
+
 /**
  * Filler speech.
  *
@@ -63,9 +65,19 @@ function makePicker(pool: string[]) {
   }
 }
 
-export const working = makePicker(WORKING)
-export const acknowledge = makePicker(ACKNOWLEDGE)
-export const attention = makePicker(ATTENTION)
+/**
+ * French. Same grammar rules — short, no eagerness, no "let me" — but no
+ * honorific: "Monsieur" assumes a gender, and the French persona does without.
+ */
+const WORKING_FR = ['Je m’en occupe.', 'Recherche en cours.', 'Je vérifie.', 'Un instant.', 'Consultation.', 'C’est parti.']
+const ACKNOWLEDGE_FR = ['Entendu.', 'Très bien.', 'Bien reçu.', 'C’est noté.', 'D’accord.']
+const ATTENTION_FR = ['Oui ?', 'Je t’écoute.', 'À ton service.', 'Présent.', 'Oui, je suis là.']
+
+const byLang = (en: () => string, fr: () => string) => () => (isFrench() ? fr() : en())
+
+export const working = byLang(makePicker(WORKING), makePicker(WORKING_FR))
+export const acknowledge = byLang(makePicker(ACKNOWLEDGE), makePicker(ACKNOWLEDGE_FR))
+export const attention = byLang(makePicker(ATTENTION), makePicker(ATTENTION_FR))
 
 /**
  * Naming the task is warmer than a generic acknowledgement and shows the
@@ -164,6 +176,24 @@ const BY_TOOL: Rule[] = [
 
 const pickers = BY_TOOL.map((r) => ({ ...r, pick: makePicker(r.lines) }))
 
+/** The French table: fewer rules, the ones a French speaker will actually hit. */
+const BY_TOOL_FR: Rule[] = [
+  {
+    server: /playwright|puppeteer|browserbase|chrome/,
+    tool: /\bbrowser\b|navigate/,
+    lines: ['J’ouvre le navigateur.', 'Navigation en cours.'],
+  },
+  { server: /gmail|\bmail\b/, tool: /gmail|\bmail\b|email|inbox/, lines: ['Je regarde tes mails.'] },
+  { tool: /calendar|\bdiary\b|\bmeeting\b/, lines: ['Je regarde ton agenda.', 'Je consulte l’agenda.'] },
+  {
+    server: /\bexa\b|serper|serpapi|perplexity|tavily|brave/,
+    tool: /search|\bweb\b|\bfetch\b|crawl|research/,
+    lines: ['Je cherche.', 'Recherche en cours.'],
+  },
+  { tool: /^websearch$|^webfetch$/, lines: ['Je cherche.', 'Recherche en cours.'] },
+]
+const pickersFr = BY_TOOL_FR.map((r) => ({ ...r, pick: makePicker(r.lines) }))
+
 /**
  * `mcp__<server>__<tool>`, split on the first separator so tool names keep
  * their own underscores (`browser_click`, `text_to_speech`). A built-in like
@@ -189,7 +219,7 @@ function split(toolName: string): { server: string; tool: string } {
 /** A phrase suited to the tool that just fired. */
 export function forTool(toolName: string): string {
   const { server, tool } = split(toolName)
-  for (const r of pickers) {
+  for (const r of isFrench() ? pickersFr : pickers) {
     const hit =
       (r.server !== undefined && server !== '' && r.server.test(server)) ||
       (r.tool !== undefined && r.tool.test(tool))

@@ -21,6 +21,7 @@ import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
+import { coachPrompt, elevenLanguageCode, languagePrompt, parseLang } from './lang.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
@@ -195,6 +196,13 @@ const MODEL = process.env.JARVIS_MODEL ?? 'claude-opus-5'
  * dead air shows.
  */
 const EFFORT = process.env.JARVIS_EFFORT ?? 'high'
+
+/**
+ * The language JARVIS speaks and listens in: 'en' (default) or 'fr'. Read once
+ * here and reported through /health, so the face picks its recogniser, voice
+ * and wake word from the same value the persona was written for. See lang.mjs.
+ */
+const LANG = parseLang(process.env.JARVIS_LANG)
 
 /**
  * Every MCP server Claude Code has configured, read out of its own config.
@@ -488,6 +496,8 @@ const SYSTEM_PROMPT = [
   DISABLED.has('browser') ? '' : PROMPT_BROWSER,
   DISABLED.has('camera') ? '' : PROMPT_EYES,
   PROMPT_TOOLS,
+  languagePrompt(LANG),
+  coachPrompt(LANG),
 ].join('')
 
 /**
@@ -742,7 +752,7 @@ const handleRequest = async (req, res) => {
     // student with nothing configured still has a working assistant.
     const eleven = Boolean(elevenKey())
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
-    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven }))
+    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven, lang: LANG }))
   }
 
   // Serve local image files to the page. Screenshots and generated art land on
@@ -914,6 +924,9 @@ const handleRequest = async (req, res) => {
             // Flash is the low-latency model — a conversation needs speed more
             // than it needs the last few percent of quality.
             model_id: 'eleven_flash_v2_5',
+            // Flash v2.5 is multilingual; naming the language stops it reading
+            // a short French line with an English accent.
+            ...(LANG !== 'en' ? { language_code: elevenLanguageCode(LANG) } : {}),
             voice_settings: {
               stability: 0.4,
               similarity_boost: 0.75,
@@ -995,6 +1008,10 @@ const handleRequest = async (req, res) => {
             : 'webm'
       const form = new FormData()
       form.append('model_id', 'scribe_v1')
+      // Pinned when it is not English: a two-word segment is too little audio
+      // for Scribe to detect the language reliably, and a French command
+      // transcribed as English words is worse than no transcript.
+      if (LANG !== 'en') form.append('language_code', elevenLanguageCode(LANG))
       form.append(
         'file',
         new Blob([Buffer.concat(chunks)], { type }),
@@ -1086,6 +1103,7 @@ if (!LOOPBACK) {
 console.log(
   `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
 )
+if (LANG !== 'en') console.log(`[jarvis] language: ${LANG}`)
 console.log(`[jarvis] model ${MODEL} · effort ${EFFORT}`)
 console.log(
   `[jarvis] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
