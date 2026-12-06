@@ -38,6 +38,11 @@ test('the coach section exists in both languages and names the marker the face s
     assert.match(coachPrompt(lang), /\[SÉANCE D'ENTRAÎNEMENT\]/, lang)
   }
   assert.match(coachPrompt('fr'), /coach/i)
+  // The scored grid is what makes a session an evaluation rather than a chat.
+  for (const criterion of ['Accroche', 'Structure', 'Clarté', 'Concision', 'Fluidité', 'Rythme', 'Conviction', 'Impact']) {
+    assert.match(coachPrompt('fr'), new RegExp(criterion), criterion)
+  }
+  assert.match(coachPrompt('fr'), /sur 100/)
 })
 
 test('ElevenLabs gets the matching language code', () => {
