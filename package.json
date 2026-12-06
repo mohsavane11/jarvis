@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
-    "start:fr": "node scripts/start.mjs --fr",
+    "start:fr": "node scripts/start.mjs --fr --fast",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",

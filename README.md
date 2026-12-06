@@ -220,6 +220,11 @@ word lists are French, "dis Jarvis" wakes him, and the persona answers in
 French. Kokoro is skipped in French, because it only pronounces English. No key
 is needed for any of it.
 
+`start:fr` also passes `--fast`: the bridge runs `claude-sonnet-5-5` at low
+effort, because a coach that pauses five seconds before every answer is one you
+stop talking to. Set `JARVIS_MODEL` / `JARVIS_EFFORT` to override, or run
+`npm start -- --fr` for the default model.
+
 **Practice sessions.** Say "Jarvis, entraînement" or press **C**. He answers in
 one line, then records everything you say, pauses included, until you say
 "terminé" or press **C** again (Escape throws the session away; ten minutes is
