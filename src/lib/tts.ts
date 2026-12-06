@@ -234,7 +234,7 @@ function scoreFrench(v: SpeechSynthesisVoice): number {
   let s = 0
   if (/online|natural|neural/.test(n)) s += 120
   else if (n.includes('google')) s += 90
-  else if (/\b(thomas|amélie|amelie|audrey|aurélie|aurelie|marie|daniel|jacques)\b/.test(n)) s += 70
+  else if (/\b(thomas|amélie|amelie|audrey|aurélie|aurelie|marie|jacques)\b/.test(n)) s += 70
   if (n.includes('premium')) s += 30
   else if (n.includes('enhanced') || n.includes('améliorée')) s += 20
   if (/fr[-_]fr/i.test(v.lang)) s += 25
@@ -261,8 +261,18 @@ export function candidateVoices(): SpeechSynthesisVoice[] {
 }
 
 let cachedVoice: SpeechSynthesisVoice | null | undefined
+/**
+ * The language the cached voice was chosen for. The first pick happens when
+ * this module loads, before the bridge has said which language it speaks, so
+ * it is always an English pick. Chrome happens to throw it away on its late
+ * `voiceschanged` event; Safari has its voices immediately and never fires
+ * one, so the English voice stuck there and read French answers with English
+ * phonetics. Re-picking whenever the language differs fixes every browser.
+ */
+let cachedFor: string | undefined
 
 function pickVoice(): SpeechSynthesisVoice | null {
+  if (cachedFor !== lang()) cachedVoice = undefined
   if (cachedVoice !== undefined) return cachedVoice
   const all = speechSynthesis.getVoices()
   if (!all.length) return null // not loaded yet — try again next utterance
@@ -273,12 +283,16 @@ function pickVoice(): SpeechSynthesisVoice | null {
   const saved = localStorage.getItem(prefKey())
   if (saved) {
     const hit = all.find((v) => v.name === saved)
-    if (hit) return (cachedVoice = hit)
+    if (hit) {
+      cachedFor = lang()
+      return (cachedVoice = hit)
+    }
     localStorage.removeItem(prefKey())
   }
 
   const family = isFrench() ? /^fr/i : /^en/i
   cachedVoice = candidateVoices()[0] ?? all.find((v) => family.test(v.lang)) ?? null
+  cachedFor = lang()
   return cachedVoice
 }
 
