@@ -21,6 +21,7 @@ import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
+import { defaultProgrammeFile, loadProgress, programmeBrief, programmeServer } from './programme.mjs'
 import { coachPrompt, elevenLanguageCode, languagePrompt, parseLang } from './lang.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
@@ -1296,6 +1297,8 @@ wss.on('connection', (socket) => {
     // interface is the interface talking about itself, not work being done for
     // the user, and the badge would be describing the very thing they can see.
     if (name.startsWith('mcp__jarvis_ui__')) return
+    // Reading or ticking the programme is bookkeeping, not work for the user.
+    if (name.startsWith('mcp__jarvis_coach__')) return
     if (decideTool(name)) return sendTurn({ type: 'tool', name })
     if (id) heldTools.set(id, name)
   }
@@ -1336,12 +1339,18 @@ wss.on('connection', (socket) => {
           : { jarvis_chrome: chromeServer({ allowWrites: ALLOW_WRITES }) }),
         // The camera, which unlike everything else here has to ask and wait.
         ...(DISABLED.has('camera') ? {} : { jarvis_eyes: visionServer(ask) }),
+        // The twelve-week coaching programme, French only: its curriculum is
+        // written in French and the English persona carries no programme.
+        ...(LANG === 'fr' ? { jarvis_coach: programmeServer() } : {}),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
       // of input tokens on every turn. Replacing it makes the persona stick,
       // keeps answers short enough to speak, and cuts cost per turn.
-      systemPrompt: SYSTEM_PROMPT,
+      // Plus, in French, where the user is in the programme today, read per
+      // connection so a reload the next morning already knows the new day.
+      systemPrompt:
+        LANG === 'fr' ? SYSTEM_PROMPT + programmeBrief(loadProgress(defaultProgrammeFile())) : SYSTEM_PROMPT,
       // Run from JARVIS's own workspace rather than the home directory. MCP
       // discovery does not depend on it — settingSources is empty and the
       // servers are passed in explicitly above — and file tools resolve

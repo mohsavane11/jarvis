@@ -153,6 +153,12 @@ export function decideTool(name, allowWrites = false) {
     // indicator the user can see for as long as it is live.
     if (server === 'jarvis_eyes') return true
 
+    // The coaching programme. Its one write is the bridge's own progress file,
+    // at a fixed path, in a fixed shape (bridge/programme.mjs): the model picks
+    // neither where it goes nor what bytes land there. Holding it behind
+    // allowWrites would mean the coach forgets every week the user completes.
+    if (server === 'jarvis_coach') return true
+
     const tool = mcpToolOf(name)
     if (EFFECTFUL_VERB.test(tool) && !VETO_EXEMPT.has(`${server}__${tool}`)) {
       return allowWrites

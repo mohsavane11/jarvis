@@ -249,6 +249,20 @@ Session history is kept in the browser's localStorage (`jarvis.coach.history`,
 last 50), never on disk, so practice needs no write access. The numbers are
 automatic and approximate; treat them as markers, not grades.
 
+**Twelve-week programme.** In French the coach runs a twelve-week course
+(`bridge/programme.mjs`): breathing and a reference recording, filler words,
+voice and pauses, structure, opening and closing, clarity, storytelling,
+conviction, body language, stage fright, improvisation and hard questions, and
+a final speech. Each week is five short sessions: a lesson on day 1, drills on
+days 2 to 4, a measured challenge (**C**) on day 5; weeks 4, 8 and 12 end with
+a review against the week 1 reference. A week moves on only when its challenge
+meets the week's success criterion. Say "montre-moi le programme" for the
+overview, or "passe à la semaine 5" to jump.
+
+Progress is kept in `~/.jarvis/coach-programme.json`, written only by the
+bridge's own `programme_record` tool at that fixed path, so it works without
+write access. Delete the file, or say "recommence le programme", to start over.
+
 ---
 
 ## The boot sequence
